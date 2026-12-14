@@ -1,15 +1,8 @@
 ##### Analyses for the squirrel colour morphs project
 
-##### Script Info/Instructions -----
+#### Script Info/Instructions -----
 
 {
-  ## Start-up Instructions
-  # 1. Pull from github first
-  # 2. Read libraries second (after downloading them on first use)
-  # 3. Read all datasets third
-  # 4. Push changes to github regularly and before closing RStudio
-  
-  ## Script Format
   ##### Script Description
   #### Script Instructions/Details
   ##########Section header
@@ -22,8 +15,10 @@
 ### Download packages -----
 
 {
-  install.packages(c("BiocManager", "tidyverse", "furrr", "geodata", "raster", "randomForest", "caret", "car", "visreg", "lme4", "leaflet",
-                     "MuMIn", "performance", "sf", "terra", "spdep"))
+  install.packages(c("BiocManager", "tidyverse", "furrr", "geodata", "raster",
+                     "randomForest", "caret", "car", "visreg", "lme4", "leaflet",
+                     "MuMIn", "performance", "sf", "terra", "spdep", "patchwork",
+                     "broom.mixed", "AICcmodavg", "pROC"))
   BiocManager::install("EBImage")
 }
 
@@ -35,6 +30,7 @@
   plan(multisession) #enable parallel processing to speed up certain processes
   library(EBImage) #for image processing
   library(ggplot2) #for tidy plot generation
+  library(patchwork) #for panel plots
   library(geodata) #for generating human pop den data
   library("raster") #for reading temperature data
   library(randomForest) #for randomForest
@@ -52,6 +48,7 @@
   library(AICcmodavg) #for model selection
   library(pROC) #for ROC curve
   
+  #Set seed for reproducibility
   set.seed(123)
 }
 
@@ -65,6 +62,7 @@ df_full <- read_csv("Data/complete_data_4_analyses.csv") %>%
          total_LC = forest + shrubland + grassland + barren + wetland + cropland + developed,
          prop_forest = forest/total_LC) %>%
   dplyr::select(id, latitude, longitude, weighted_pop_density, avg_winter_low_temp, introduced, prop_forest, col_class, melanic_binary) %>%
+  #If introduced, only include western North American squirrels
   filter(introduced == "N" | longitude < -101.366) %>%
   na.omit()
 
@@ -259,7 +257,6 @@ df_4model_testnative <- read_csv("Data/data_4model_testnative.csv")
 #Pearson's r
 cor(df_4model_testnative[c(10:12)], method = "pearson")
 
-
 ### Predict native test morphs with native model -----
 
 ## Predict probabilities of melanism in the introduced dataset using native coefficients
@@ -281,7 +278,7 @@ mean_predicted_testnative <- mean(df_4model_testnative$pred_prob, na.rm = TRUE)
 cat("Actual Prevalence:", mean_actual_testnative, "\n")
 cat("Mean Predicted Prevalence:", mean_predicted_testnative, "\n")
 
-### Logistic calibration model -----
+### Logistic recalibration model -----
 
 ## Convert predicted probabilities back to log-odds scale
 df_4model_testnative$logit_pred <- logit(df_4model_testnative$pred_prob) 
@@ -326,7 +323,7 @@ cor(df_4model_introduced[c(10:12)], method = "pearson")
 
 ## Predict probabilities of melanism in the introduced dataset using native coefficients
 df_4model_introduced$pred_prob <- predict(
-  mod_native, 
+  mod_trainnative, 
   newdata = df_4model_introduced, 
   type = "response"
 )
@@ -358,6 +355,7 @@ calib_model <- glm(
 
 # Inspect the intercept to determine whether the baseline melanism is different between the native and introduced ranges
 summary(calib_model)
+visreg(calib_model, scale = "response")
 
 ########## Visualizations -----
 ### Plot raw data -----
@@ -408,7 +406,7 @@ tidy_model <- function(model, label) {
 }
 
 ## Create df with confidence intervals
-df_plot_data <- tidy_model(mod_native, "Native") %>%
+df_plot_data <- tidy_model(mod_fullnative, "Native") %>%
   # Remove intercepts
   filter(!term %in% c("(Intercept)", "RAC_10km", "RAC_20km")) %>%
   # Rename components for cleaner facet labels
@@ -450,7 +448,7 @@ CI_plot <- ggplot(df_plot_data, aes(x = estimate, y = term)) +
         strip.text = element_text(face = "bold", size = 22),
         panel.border = element_rect(color = "black", fill = NA, linewidth = 1)); CI_plot
 
-ggsave("Figures/CI_plot.png")
+ggsave("Figures/Fig2.tiff", bg = "white")
 
 ### Visreg plots -----
 
@@ -461,13 +459,65 @@ visreg(mod, xvar = "pop_den_scaled", by = "introduced", scale = "response", gg =
   theme_bw() +
   ylim(c(0,0.3))
 
+### Plot predicted vs. real colour morphs -----
+
+# Common theme block matching your 22pt font requirement
+custom_theme <- theme_bw() +
+  theme(
+    axis.text.x = element_text(size = 22),
+    axis.text.y = element_text(size = 22),
+    axis.title.x = element_text(size = 22),
+    axis.title.y = element_text(size = 22),
+    legend.text = element_text(size = 22),
+    legend.title = element_text(size = 22),
+    plot.tag = element_text(size = 26, face = "bold") # Panel tags A and B
+  )
+
+# Panel A: Introduced Range
+p_intro <- df_4model_introduced %>%
+  mutate(col_class = case_when(
+    col_class == "gray" ~ "Grey",
+    col_class == "melanic" ~ "Melanistic (Black)"
+  )) %>%
+  ggplot(aes(x = pred_prob, fill = col_class)) +
+  geom_histogram() +
+  scale_fill_manual(values = c("Grey" = "grey60", "Melanistic (Black)" = "black")) +
+  labs(x = "Predicted Probability of Melanism",
+       y = "Frequency",
+       fill = "Actual Colour Class") +
+  custom_theme +
+  theme(plot.title = element_text(size = 22, face = "bold", hjust = 0.5))
+
+# Panel B: Native Range
+p_native <- df_4model_testnative %>%
+  mutate(col_class = case_when(
+    col_class == "gray" ~ "Grey",
+    col_class == "melanic" ~ "Melanistic (Black)"
+  )) %>%
+  ggplot(aes(x = pred_prob, fill = col_class)) +
+  geom_histogram() +
+  scale_fill_manual(values = c("Grey" = "grey60", "Melanistic (Black)" = "black")) +
+  labs(x = "Predicted Probability of Melanism",
+       y = "Frequency",
+       fill = "Actual Colour Class") +
+  custom_theme +
+  theme(plot.title = element_text(size = 22, face = "bold", hjust = 0.5))
+
+# Combine side-by-side with shared legend and top-left A/B tags
+combined_plot <- (p_intro + p_native) +
+  plot_layout(guides = "collect") +
+  plot_annotation(tag_levels = 'A') &
+  theme(legend.position = "bottom"); combined_plot
+
+ggsave("Figures/Fig4.tiff")
+
 ### Map reported sightings -----
 
 ## Load range map
 range <- read_sf("Data/EGS_nativerange.shp")
 
 ## Create the base map
-leaflet(df_4model_introduced) %>%
+leaflet(df_full) %>%
   addTiles() %>%
   # Add MELANIC squirrels as one group
   addCircles(

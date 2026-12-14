@@ -3,13 +3,6 @@
 #### Script Info/Instructions -----
 
 {
-  ## Start-up Instructions
-  # 1. Pull from github first
-  # 2. Read libraries second (after downloading them on first use)
-  # 3. Read all datasets third
-  # 4. Push changes to github regularly and before closing RStudio
-  
-  ## Script Format
   ##### Script Description
   #### Script Instructions/Details
   ### Section Header
@@ -55,7 +48,7 @@ jan_2021 <- rast('Data/wc2.1_cruts4.06_2.5m_tmin_2020-2021/wc2.1_2.5m_tmin_2021-
 feb_2021 <- rast('Data/wc2.1_cruts4.06_2.5m_tmin_2020-2021/wc2.1_2.5m_tmin_2021-02.tif')
 
 ## Load land cover
-rast_lc <- rast("C:/Users/Benson-Amram Lab/Desktop/Nathan/NA_NALCMS_landcover_2020v2_30m.tif") 
+rast_lc <- rast("NA_NALCMS_landcover_2020v2_30m.tif") #must be downloaded independently
 
 }
 
@@ -84,7 +77,7 @@ grid_template <- rast(native_vect, res = 1000) # 1000m = 1km
 pop_1km <- project(pop_den_2020, grid_template, method = "bilinear")
 pop_grid <- mask(pop_1km, native_vect)
 
-# Dynamically set the name to match downstream data frames
+## Set the name to match downstream data frames
 names(pop_grid) <- "population_density" 
 
 ## Convert population raster to a data frame
@@ -100,49 +93,46 @@ df_pred_melanism$latitude  <- crds(v_latlon)[, 2]
 
 colnames(df_pred_melanism)[1:2] <- c("albers_x", "albers_y")
 
-
 ### Extract average winter daily minimum temperature -----
 
-# Correct way to stack multiple SpatRasters in terra is using c()
+## Correct way to stack multiple SpatRasters in terra is using c()
 tmin_stack <- c(jan_2020, feb_2020, jan_2021, feb_2021)
 
-# Match CRS of native range to the temperature stack for early cropping
+## Match CRS of native range to the temperature stack for early cropping
 native_wgs84 <- vect(native_range)
 winter_stack_cropped <- crop(tmin_stack, native_wgs84)
 
-# Calculate the mean across the layers (January & February across both years)
+## Calculate the mean across the layers (January & February across both years)
 winter_low_daily_avg <- mean(winter_stack_cropped)
 
-# Project to your 1km Albers template grid
+## Project to the 1km Albers template grid
 temp_1km <- project(winter_low_daily_avg, pop_grid, method = "bilinear")
 
-# Extract to dataframe
+## Extract to dataframe
 v_points <- vect(df_pred_melanism, geom = c("albers_x", "albers_y"), crs = crs(pop_grid))
 temp_values <- terra::extract(temp_1km, v_points)
 
-# terra::extract returns a matrix/df where column 1 is the ID and column 2 is the value
+## terra::extract returns a matrix/df where column 1 is the ID and column 2 is the value
 df_pred_melanism$avg_winter_daily_low <- temp_values[, 2]
-
 
 ### Extract Forest Cover (30m to 1km) -----
 
-# 1. Transform native range to landcover projection to crop before doing heavy math
+## Transform native range to landcover projection to crop before doing heavy math
 native_lc_crs <- project(native_vect, crs(rast_lc))
 rast_lc_cropped <- crop(rast_lc, native_lc_crs)
 
-# 2. Reclassify the NALCMS landcover map into binary Forest (1) vs Non-forest (0)
-# NALCMS Forest codes generally range from 1 to 6 (Coniferous, Deciduous, Mixed)
+## Reclassify the NALCMS landcover map into binary Forest (1) vs Non-forest (0)
 m <- c(0, 0, 0,
        1, 6, 1,   # Classes 1 through 6 become 1 (Forest)
        6, 20, 0)  # Everything else becomes 0
 rcl_matrix <- matrix(m, ncol=3, byrow=TRUE)
 forest_mask <- classify(rast_lc_cropped, rcl_matrix, right=TRUE)
 
-# 3. Aggregate 30m to ~1km to massively scale down size before projecting
+## Aggregate 30m to ~1km to massively scale down size before projecting
 # 1000m / 30m ≈ 33. We will use a factor of 33 and take the mean to calculate "proportion"
 forest_prop_30m <- aggregate(forest_mask, fact = 33, fun = "mean")
 
-# 4. Project the lightweight proportion raster to your target template
+## Project the lightweight proportion raster to your target template
 forest_1km <- project(forest_prop_30m, pop_grid, method = "bilinear")
 forest_values <- terra::extract(forest_1km, v_points)
 df_pred_melanism$prop_forest <- forest_values[, 2]
@@ -175,7 +165,7 @@ df_pred_melanism$winter_temp_scaled <- (df_pred_melanism$avg_winter_daily_low - 
 df_pred_melanism$prop_forest_scaled <- (df_pred_melanism$prop_forest - forest_mean) / forest_sd
 
 ## Save dataset
-#write_csv(df_pred_melanism, "C:/Users/Benson-Amram Lab/Desktop/Nathan/native_proj_dataset.csv")
+#write_csv(df_pred_melanism, "native_proj_dataset.csv")
 
 ### Project probability of melanism -----
 

@@ -3,13 +3,7 @@
 #### Script Info/Instructions -----
 
 {
-  ## Start-up Instructions
-  # 1. Pull from github first
-  # 2. Read libraries second (after downloading them on first use)
-  # 3. Read all datasets third
-  # 4. Push changes to github regularly and before closing RStudio
-  
-  ## Script Format
+
   ##### Script Description
   #### Script Instructions/Details
   ### Section Header
@@ -34,14 +28,13 @@
   #    corners on the bounding box in which the pixels will have their RGB 
   #    values extracted, then hit escape to proceed to the next photo.
   
-  ## Data links
-  # winter temps: https://www.worldclim.org/data/monthlywth.html
 }
 
 ### Download packages -----
 
 {
-  install.packages(c("BiocManager", "tidyverse", "furrr", "geodata", "raster", "randomForest", "caret", "car", "visreg", "lme4", "leaflet",
+  install.packages(c("BiocManager", "tidyverse", "furrr", "geodata", "raster", 
+                     "randomForest", "caret", "car", "visreg", "lme4", "leaflet",
                      "MuMIn", "performance", "sf", "terra", "spdep"))
   BiocManager::install("EBImage")
 }
@@ -73,12 +66,13 @@
 
 { #run this line to read all data files
   
+  ## Complete df with colour data, predictor data, and squirrel mapper classes
   df_full <- read_csv("Data/full_dataset_2019_2021.csv")
   
   ## Complete dataset (including RGBs) from 2019
   df_2019_completed <- read_csv("Data/sq_RGB_2019_1_17000.csv")
   
-  ## Completed dataset (including RGBs) with 20,594 usable records from 2020
+  ## Completed dataset (including RGBs) from 2020
   df_2020_completed <- read_csv("Data/sq_RGB_2020_df_1_31535.csv") %>%
     dplyr::select(inat_id, observed_on, image_url, latitude.y, longitude.y, color_max_x, color_min_x, color_max_y, color_min_y, red, green, blue) %>%
     #remove records from outside North America
@@ -93,7 +87,7 @@
   
   ## All 16,993 records from 2019 (no RGBs)
   df_2019 <- read_csv("Data/observations_2019.csv") %>%
-    dplyr::select(id, observed_on, image_url, latitude, longitude) %>%
+    #dplyr::select(id, observed_on, image_url, latitude, longitude) %>%
     #remove records from outside North America
     filter(latitude > 13 & longitude < -51)
   
@@ -142,9 +136,11 @@ df_2019_noerrors <- df_2019 %>%
 
 ## Function that extracts coordinates from a picture
 locate_box = function(image_url){
-  display(readImage(image_url), 
-          temp(),
-          method = "raster", all = TRUE)
+  # Read image using EBImage
+  img <- readImage(image_url)
+  # Render image on a standard base R graphics device
+  plot(img)
+  # Capture interactive user clicks
   locator()
 }
 
@@ -185,7 +181,7 @@ df_2019_1_10_col <- df_2019_1_10 %>%
   rename(red = mean_rgb_1,
          green = mean_rgb_2,
          blue = mean_rgb_3) %>%
-  dplyr::select(-c(valid_url, picture_info, mean_rgb_4))
+  dplyr::select(-c(valid_url, picture_info))
 
 ### Add new df to existing df -----
 
@@ -206,29 +202,28 @@ df_colour <- df_2019_completed %>%
 
 ### Upload land cover data -----
 
-# 1. Read the land cover file pointer
-rast_lc <- rast("C:/Users/Benson-Amram Lab/Desktop/Nathan/NA_NALCMS_landcover_2020v2_30m.tif")
+## Read land cover data
+rast_lc <- rast("NA_NALCMS_landcover_2020v2_30m.tif")
 
-# Convert your original data frame points to an sf spatial object (WGS84)
+## Convert the original data frame points to an sf spatial object (WGS84)
 sf_squirrels <- st_as_sf(df_colour, coords = c("longitude", "latitude"), crs = 4326)
 
-# Transform to metric CRS (EPSG:2163) so 'dist = 1000' equals exactly 1 kilometer
+## Transform to metric CRS (EPSG:2163) so 'dist = 1000' equals exactly 1 kilometer
 sf_squirrels_projected <- st_transform(sf_squirrels, crs = 2163)
 
-# Generate the 1km buffer zones
+## Generate the 1km buffer zones
 sf_squirrel_buffers <- st_buffer(sf_squirrels_projected, dist = 1000)
 
-# 2. Project your buffer circles to match the Land Cover CRS
-# (We do the work in the raster's native coordinate system to prevent errors)
+## Project the buffer circles to match the Land Cover CRS
 sf_buffers_lc_crs <- st_transform(sf_squirrel_buffers, crs = crs(rast_lc))
 num_buffers <- nrow(sf_buffers_lc_crs)
 
-# 3. Create our blank results collector matrix
+## Create a blank results collector matrix
 categories <- c("forest", "shrubland", "grassland", "barren", "wetland", "cropland", "developed", "other")
 results_matrix <- matrix(0, nrow = num_buffers, ncol = length(categories))
 colnames(results_matrix) <- categories
 
-# 4. Loop through every single squirrel buffer individually
+## Loop through every single squirrel buffer individually
 for (i in 1:num_buffers) {
   
   if (i %% 100 == 0 || i == 1) {
@@ -239,7 +234,7 @@ for (i in 1:num_buffers) {
   single_sf <- sf_buffers_lc_crs[i, ]
   
   # Generate a rapid internal grid of points inside this 1km buffer.
-  # Spacing them 30 meters apart perfectly mimics the raster grid layout!
+  # Spacing them 30 meters apart perfectly mimics the raster grid layout
   internal_points <- st_sample(single_sf, size = 3500, type = "regular")
   
   if (length(internal_points) == 0) next
@@ -247,8 +242,7 @@ for (i in 1:num_buffers) {
   # Extract raw coordinates matrix [X, Y]
   coords <- st_coordinates(internal_points)
   
-  # BYPASS FUNCTION: Convert X/Y coordinates directly into Raster Cell Numbers
-  # This acts as a direct memory lookup bypass
+  # Convert X/Y coordinates directly into Raster Cell Numbers
   cell_numbers <- cellFromXY(rast_lc, coords)
   
   # Pull the raw values directly from the hard drive stream by cell index
@@ -282,7 +276,7 @@ for (i in 1:num_buffers) {
     summarize(total_cells = sum(cell_count), .groups = "drop") %>%
     mutate(proportion = total_cells / sum(total_cells))
   
-  # Pop the results into our matrix row
+  # Fit the results into the matrix row
   if (nrow(single_props) > 0) {
     for (j in 1:nrow(single_props)) {
       results_matrix[i, single_props$category[j]] <- single_props$proportion[j]
@@ -290,7 +284,7 @@ for (i in 1:num_buffers) {
   }
 }
 
-# 5. Bind data seamlessly back together
+## Bind data together
 df_lc_proportions <- as.data.frame(results_matrix)
 df_colour_landcover <- cbind(df_colour, df_lc_proportions)
 
@@ -306,23 +300,23 @@ df_colour_landcover <- cbind(df_colour, df_lc_proportions)
   ## Load human population density data
   pop_den_2020 <- rast("Data/NA_PopulationDensity_2020.tif")
   
-  # Match the buffer projections to the raster's native CRS before building the crop box
+  ## Match the buffer projections to the raster's native CRS before building the crop box
   sf_buffers_raster_crs <- st_transform(sf_squirrel_buffers, crs = crs(pop_den_2020))
   
-  # Turn the buffers into a terra SpatVector for optimized geometric operations
+  ## Turn the buffers into a terra SpatVector for optimized geometric operations
   vect_buffers <- vect(sf_buffers_raster_crs)
   
-  # Compute the exact tight bounding box around your buffers and slice the raster
+  ## Compute the exact bounding box around the buffers and slice the raster
   buffer_extent <- ext(vect_buffers)
   cropped_pop_den <- crop(pop_den_2020, buffer_extent)
   
-  # This extracts cell values intersecting the buffers along with their overlap coverage fractions
+  ## Extract cell values intersecting the buffers along with their overlap coverage fractions
   extracted_popden <- terra::extract(cropped_pop_den, vect_buffers, exact = TRUE, ID = TRUE)
   
-  # Safely isolate the exact name of the population density data layer
+  ## Isolate the exact name of the population density data layer
   layer_name <- names(cropped_pop_den)[1]
   
-  # Calculate the final weighted averages
+  ## Calculate the final weighted averages
   df_popden <- extracted_popden %>%
     filter(!is.na(.data[[layer_name]])) %>%
     group_by(ID) %>%
@@ -330,7 +324,7 @@ df_colour_landcover <- cbind(df_colour, df_lc_proportions)
       weighted_pop_density = sum(.data[[layer_name]] * fraction) / sum(fraction)
     )
   
-  # Bind the resulting metrics vector back onto your original df_colour dataframe
+  ## Bind the resulting metrics vector to the colour and land cover df
   df_colour_landcover_popden <- df_colour_landcover %>%
     left_join(df_popden)
 }
@@ -344,7 +338,7 @@ df_colour_landcover <- cbind(df_colour, df_lc_proportions)
   jan_2021 <- raster('Data/wc2.1_cruts4.06_2.5m_tmin_2020-2021/wc2.1_2.5m_tmin_2021-01.tif')
   feb_2021 <- raster('Data/wc2.1_cruts4.06_2.5m_tmin_2020-2021/wc2.1_2.5m_tmin_2021-02.tif')
   
-  ## Extracting points from method directly above
+  ## Extract weather from points
   df_temps_jan20 <- raster::extract(jan_2020,
                                     df_colour_landcover_popden[c("longitude","latitude")],
                                     df=TRUE) %>%
@@ -362,6 +356,7 @@ df_colour_landcover <- cbind(df_colour, df_lc_proportions)
                                     df=TRUE) %>%
     rename(temp_feb21 = wc2.1_2.5m_tmin_02)
   
+  ## Add weather to growing df
   df_colour_landcover_popden_temp <- df_colour_landcover_popden %>%
     left_join(c(df_temps_jan20, df_temps_feb20, df_temps_jan21, df_temps_feb21), copy = TRUE) %>%
     mutate(avg_winter_low_temp = rowMeans(across(c(temp_jan20, temp_feb20, temp_jan21, temp_feb21)), na.rm = TRUE)) %>%
@@ -392,10 +387,12 @@ df_reports_native <- st_join(sf_reports, range_native, join = st_within) %>%
   as.data.frame() %>%
   dplyr::select(id, native)
 
+## Add native status to full df
 df_colour_landcover_popden_temp_range <- df_colour_landcover_popden_temp %>%
   left_join(df_reports_native) %>%
   left_join(df_sq_mpr)
 
+## Write full df
 write_csv(df_colour_landcover_popden_temp_range, "Data/full_dataset_2019_2021.csv")
 
 ### Train and test random forest (k-fold cv) -----
