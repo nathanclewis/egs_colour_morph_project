@@ -141,11 +141,10 @@ df_2019_noerrors <- df_2019 %>%
 ### Coordinate extraction -----
 
 ## Function that extracts coordinates from a picture
-locate_box = function(image_url){
-  display(readImage(image_url), 
-          temp(),
-          method = "raster", all = TRUE)
-  locator()
+locate_box <- function(image_url) {
+  img <- EBImage::readImage(image_url)
+  graphics::plot(img)
+  graphics::locator()
 }
 
 ## Apply it to a short list
@@ -185,7 +184,7 @@ df_2019_1_10_col <- df_2019_1_10 %>%
   rename(red = mean_rgb_1,
          green = mean_rgb_2,
          blue = mean_rgb_3) %>%
-  dplyr::select(-c(valid_url, picture_info, mean_rgb_4))
+  dplyr::select(-c(valid_url, picture_info), -any_of("mean_rgb_4"))
 
 ### Add new df to existing df -----
 
@@ -363,8 +362,8 @@ df_col_class <- df_colour_popden_temp %>%
     col_class = as.character(predicted_col_morphs)) %>%
   filter(col_class %in% c('melanic', 'gray'))
 
-## Check full set of predictions vs. sq mpr
-table(df_col_class$sq_mpr_col, df_col_class$col_class)
+## Check full predicted frequencies
+table(df_col_class$col_class)
 
 ### Save complete dataset for analyses -----
 
