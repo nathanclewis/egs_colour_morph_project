@@ -135,20 +135,10 @@ df_2019_noerrors <- df_2019 %>%
 ### Coordinate extraction -----
 
 ## Function that extracts coordinates from a picture
-<<<<<<< HEAD
 locate_box <- function(image_url) {
   img <- EBImage::readImage(image_url)
   graphics::plot(img)
   graphics::locator()
-=======
-locate_box = function(image_url){
-  # Read image using EBImage
-  img <- readImage(image_url)
-  # Render image on a standard base R graphics device
-  plot(img)
-  # Capture interactive user clicks
-  locator()
->>>>>>> 80635687300359571b53e0d7f0ba01eee4e63694
 }
 
 ## Apply it to a short list
@@ -188,11 +178,7 @@ df_2019_1_10_col <- df_2019_1_10 %>%
   rename(red = mean_rgb_1,
          green = mean_rgb_2,
          blue = mean_rgb_3) %>%
-<<<<<<< HEAD
   dplyr::select(-c(valid_url, picture_info), -any_of("mean_rgb_4"))
-=======
-  dplyr::select(-c(valid_url, picture_info))
->>>>>>> 80635687300359571b53e0d7f0ba01eee4e63694
 
 ### Add new df to existing df -----
 
@@ -214,7 +200,7 @@ df_colour <- df_2019_completed %>%
 ### Upload land cover data -----
 
 ## Read land cover data
-rast_lc <- rast("NA_NALCMS_landcover_2020v2_30m.tif")
+rast_lc <- rast("NA_NALCMS_landcover_2020v2_30m.tif") #Access here: https://www.cec.org/north-american-environmental-atlas/land-cover-30m-2020/
 
 ## Convert the original data frame points to an sf spatial object (WGS84)
 sf_squirrels <- st_as_sf(df_colour, coords = c("longitude", "latitude"), crs = 4326)
