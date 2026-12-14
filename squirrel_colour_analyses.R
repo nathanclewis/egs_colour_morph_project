@@ -3,25 +3,22 @@
 #### Script Info/Instructions -----
 
 {
-  ## Start-up Instructions
-  # 1. Pull from github first
-  # 2. Read libraries second (after downloading them on first use)
-  # 3. Read all datasets third
-  # 4. Push changes to github regularly and before closing RStudio
-  
-  ## Script Format
   ##### Script Description
   #### Script Instructions/Details
-  ### Section Header
+  ##########Section header
+  ### Subsection Header
   ## Description of single code chunk
   # Description of single line
 }
 
+########## Setup -----
 ### Download packages -----
 
 {
-  install.packages(c("BiocManager", "tidyverse", "furrr", "geodata", "raster", "randomForest", "caret", "car", "visreg", "lme4", "leaflet",
-                     "MuMIn", "performance", "sf", "terra", "spdep"))
+  install.packages(c("BiocManager", "tidyverse", "furrr", "geodata", "raster",
+                     "randomForest", "caret", "car", "visreg", "lme4", "leaflet",
+                     "MuMIn", "performance", "sf", "terra", "spdep", "patchwork",
+                     "broom.mixed", "AICcmodavg", "pROC"))
   BiocManager::install("EBImage")
 }
 
@@ -33,6 +30,7 @@
   plan(multisession) #enable parallel processing to speed up certain processes
   library(EBImage) #for image processing
   library(ggplot2) #for tidy plot generation
+  library(patchwork) #for panel plots
   library(geodata) #for generating human pop den data
   library("raster") #for reading temperature data
   library(randomForest) #for randomForest
@@ -46,182 +44,336 @@
   library(sf) #for working with shapefiles
   library(terra) #for working with spatial rasters
   library(spdep) #for Moran's I test of spatial autocorrelation
+  library(broom.mixed) #for extracting model estimates and confidence intervals from mixed models
   library(AICcmodavg) #for model selection
+  library(pROC) #for ROC curve
+  
+  #Set seed for reproducibility
+  set.seed(123)
 }
 
-### Read and prepare dataset -----
+### Read full dataset -----
 
 ## Read dataset as generated with the squirrel_colour_classification.R script
-df_full <- read_csv("Data/complete_data_4_analyses.csv")
-
-## Reduce df_full to usable and necessary data
-df_4model <- df_full %>%
+df_full <- read_csv("Data/complete_data_4_analyses.csv") %>%
   mutate(melanic_binary = ifelse(col_class == "melanic", 1, ifelse(col_class == "gray", 0, NA)),
          melanic_binary = factor(melanic_binary),
          introduced = ifelse(native == "Y", "N", "Y"),
          total_LC = forest + shrubland + grassland + barren + wetland + cropland + developed,
-         prop_forest = forest/total_LC,
-         prop_developed = developed/total_LC) %>%
-  dplyr::select(id, latitude, longitude, population_density, avg_winter_low_temp, introduced, prop_forest, prop_developed, col_class, melanic_binary) %>%
+         prop_forest = forest/total_LC) %>%
+  dplyr::select(id, latitude, longitude, weighted_pop_density, avg_winter_low_temp, introduced, prop_forest, col_class, melanic_binary) %>%
+  #If introduced, only include western North American squirrels
+  filter(introduced == "N" | longitude < -101.366) %>%
   na.omit()
 
-## Add log-centred versions of each predictor
-df_4model$pop_den_scaled <- scale(df_4model$population_density) %>% as.vector
-df_4model$winter_temp_scaled <- scale(df_4model$avg_winter_low_temp) %>% as.vector
-df_4model$prop_forest_scaled <- scale(df_4model$prop_forest) %>% as.vector
-df_4model$prop_developed_scaled <- scale(df_4model$prop_developed) %>% as.vector
+########## Full native dataset (no out-of-sample subset removed) -----
+### Prepare dataset -----
 
+## Prepare native-only dataset
+df_4model_fullnative <- df_full %>%
+  filter(introduced == "N") %>%
+  mutate(
+    pop_den_scaled     = (weighted_pop_density - mean(weighted_pop_density, na.rm = TRUE)) / sd(weighted_pop_density, na.rm = TRUE),
+    winter_temp_scaled = (avg_winter_low_temp - mean(avg_winter_low_temp, na.rm = TRUE)) / sd(avg_winter_low_temp, na.rm = TRUE),
+    prop_forest_scaled = (prop_forest - mean(prop_forest, na.rm = TRUE)) / sd(prop_forest, na.rm = TRUE)
+  )
 
 ### Calculate residual autocorrelation -----
 
 ## Ensure coordinates are a matrix for spdep
-coords <- as.matrix(df_4model[, c("longitude", "latitude")])
+coords_fullnative <- as.matrix(df_4model_fullnative[, c("longitude", "latitude")])
 
 # Fit the baseline global model (no RAC)
-mod_baseline <- glm(melanic_binary ~ pop_den_scaled + winter_temp_scaled + introduced +
-                      prop_forest_scaled + prop_developed_scaled + pop_den_scaled:introduced +
-                      winter_temp_scaled:introduced + pop_den_scaled:winter_temp_scaled +
-                      pop_den_scaled:prop_developed_scaled + prop_forest_scaled:pop_den_scaled +
-                      winter_temp_scaled:prop_forest_scaled,
+mod_baseline_fullnative <- glm(melanic_binary ~ pop_den_scaled + winter_temp_scaled +
+                      prop_forest_scaled + pop_den_scaled:winter_temp_scaled +
+                      prop_forest_scaled:pop_den_scaled,
                     family = binomial(link = "logit"),
-                    data = df_4model,
+                    data = df_4model_fullnative,
                     na.action = "na.fail")
 
 ## Extract the raw baseline deviance residuals to generate all downstream RAC terms
-base_resid <- residuals(mod_baseline, type = "deviance")
+base_resid_fullnative <- residuals(mod_baseline_fullnative, type = "deviance")
 
 ## Generate RAC covariates for 1 km scale
-nb_1km <- dnearneigh(coords, d1 = 0, d2 = 1, longlat = TRUE)
-listw_1km <- nb2listw(nb_1km, style = "W", zero.policy = TRUE)
-df_4model$RAC_1km <- lag.listw(listw_1km, base_resid, zero.policy = TRUE)
+nb_1km_fullnative <- dnearneigh(coords_fullnative, d1 = 0, d2 = 1, longlat = TRUE)
+listw_1km_fullnative <- nb2listw(nb_1km_fullnative, style = "W", zero.policy = TRUE)
+df_4model_fullnative$RAC_1km <- lag.listw(listw_1km_fullnative, base_resid_fullnative, zero.policy = TRUE)
 
 ## Generate RAC covariates for 10 km scale
-nb_10km <- dnearneigh(coords, d1 = 0, d2 = 10, longlat = TRUE)
-listw_10km <- nb2listw(nb_10km, style = "W", zero.policy = TRUE)
-df_4model$RAC_10km <- lag.listw(listw_10km, base_resid, zero.policy = TRUE)
+nb_10km_fullnative <- dnearneigh(coords_fullnative, d1 = 0, d2 = 10, longlat = TRUE)
+listw_10km_fullnative <- nb2listw(nb_10km_fullnative, style = "W", zero.policy = TRUE)
+df_4model_fullnative$RAC_10km <- lag.listw(listw_10km_fullnative, base_resid_fullnative, zero.policy = TRUE)
 
 ## Generate RAC covariates for 20 km scale
-nb_20km <- dnearneigh(coords, d1 = 0, d2 = 20, longlat = TRUE)
-listw_20km <- nb2listw(nb_20km, style = "W", zero.policy = TRUE)
-df_4model$RAC_20km <- lag.listw(listw_20km, base_resid, zero.policy = TRUE)
+nb_20km_fullnative <- dnearneigh(coords_fullnative, d1 = 0, d2 = 20, longlat = TRUE)
+listw_20km_fullnative <- nb2listw(nb_20km_fullnative, style = "W", zero.policy = TRUE)
+df_4model_fullnative$RAC_20km <- lag.listw(listw_20km_fullnative, base_resid_fullnative, zero.policy = TRUE)
 
 ## Generate RAC covariate for 30 km scale
-nb_30km <- dnearneigh(coords, d1 = 0, d2 = 30, longlat = TRUE)
-listw_30km <- nb2listw(nb_30km, style = "W", zero.policy = TRUE)
-df_4model$RAC_30km <- lag.listw(listw_30km, base_resid, zero.policy = TRUE)
+nb_30km_fullnative <- dnearneigh(coords_fullnative, d1 = 0, d2 = 30, longlat = TRUE)
+listw_30km_fullnative <- nb2listw(nb_30km_fullnative, style = "W", zero.policy = TRUE)
+df_4model_fullnative$RAC_30km <- lag.listw(listw_30km_fullnative, base_resid_fullnative, zero.policy = TRUE)
 
 ## Generate RAC covariate for 40 km scale
-nb_40km <- dnearneigh(coords, d1 = 0, d2 = 40, longlat = TRUE)
-listw_40km <- nb2listw(nb_40km, style = "W", zero.policy = TRUE)
-df_4model$RAC_40km <- lag.listw(listw_40km, base_resid, zero.policy = TRUE)
+nb_40km_fullnative <- dnearneigh(coords_fullnative, d1 = 0, d2 = 40, longlat = TRUE)
+listw_40km_fullnative <- nb2listw(nb_40km_fullnative, style = "W", zero.policy = TRUE)
+df_4model_fullnative$RAC_40km <- lag.listw(listw_40km_fullnative, base_resid_fullnative, zero.policy = TRUE)
 
 ## Generate RAC covariates for 50 km scale
-nb_50km <- dnearneigh(coords, d1 = 0, d2 = 50, longlat = TRUE)
-listw_50km <- nb2listw(nb_50km, style = "W", zero.policy = TRUE)
-df_4model$RAC_50km <- lag.listw(listw_50km, base_resid, zero.policy = TRUE)
+nb_50km_fullnative <- dnearneigh(coords_fullnative, d1 = 0, d2 = 50, longlat = TRUE)
+listw_50km_fullnative <- nb2listw(nb_50km_fullnative, style = "W", zero.policy = TRUE)
+df_4model_fullnative$RAC_50km <- lag.listw(listw_50km_fullnative, base_resid_fullnative, zero.policy = TRUE)
 
 ## Fit models for each RAC scale
 
-mod_RAC_1km  <- update(mod_baseline, . ~ . + RAC_1km,  data = df_4model)
-mod_RAC_10km <- update(mod_baseline, . ~ . + RAC_10km, data = df_4model)
-mod_RAC_20km <- update(mod_baseline, . ~ . + RAC_20km, data = df_4model)
-mod_RAC_30km <- update(mod_baseline, . ~ . + RAC_30km, data = df_4model)
-mod_RAC_40km <- update(mod_baseline, . ~ . + RAC_40km, data = df_4model)
-mod_RAC_50km <- update(mod_baseline, . ~ . + RAC_50km, data = df_4model)
+mod_RAC_1km_fullnative  <- update(mod_baseline_fullnative, . ~ . + RAC_1km,  data = df_4model_fullnative)
+mod_RAC_10km_fullnative <- update(mod_baseline_fullnative, . ~ . + RAC_10km, data = df_4model_fullnative)
+mod_RAC_20km_fullnative <- update(mod_baseline_fullnative, . ~ . + RAC_20km, data = df_4model_fullnative)
+mod_RAC_30km_fullnative <- update(mod_baseline_fullnative, . ~ . + RAC_30km, data = df_4model_fullnative)
+mod_RAC_40km_fullnative <- update(mod_baseline_fullnative, . ~ . + RAC_40km, data = df_4model_fullnative)
+mod_RAC_50km_fullnative <- update(mod_baseline_fullnative, . ~ . + RAC_50km, data = df_4model_fullnative)
 
 ## Perform model selection
 
 # Pack models into a named list for a tidy printout
-models_list <- list(
-  "No Spatial Control (Baseline)" = mod_baseline,
-  "1 km RAC"  = mod_RAC_1km,
-  "10 km RAC" = mod_RAC_10km,
-  "20 km RAC" = mod_RAC_20km,
-  "30 km RAC" = mod_RAC_30km,
-  "40 km RAC" = mod_RAC_40km,
-  "50 km RAC" = mod_RAC_50km
+models_list_fullnative <- list(
+  "No Spatial Control (Baseline)" = mod_baseline_fullnative,
+  "1 km RAC"  = mod_RAC_1km_fullnative,
+  "10 km RAC" = mod_RAC_10km_fullnative,
+  "20 km RAC" = mod_RAC_20km_fullnative,
+  "30 km RAC" = mod_RAC_30km_fullnative,
+  "40 km RAC" = mod_RAC_40km_fullnative,
+  "50 km RAC" = mod_RAC_50km_fullnative
 )
 
 # Generate and print the selection table
-aic_table <- aictab(cand.set = models_list)
-print(aic_table)
+aic_table_fullnative <- aictab(cand.set = models_list_fullnative)
+print(aic_table_fullnative)
 
 ## Evaluate Residuals of the Winning Model
 
 # Extract the residuals from the top model
-winning_resids <- residuals(mod_RAC_20km, type = "deviance")
+winning_resids_fullnative <- residuals(mod_RAC_20km_fullnative, type = "deviance")
 
-# Run the Moran's I test using the 25 km spatial weights matrix we made earlier
-moran_result <- moran.test(winning_resids, listw = listw_20km, zero.policy = TRUE)
-print(moran_result)
+# Run the Moran's I test using the 20 km spatial weights matrix we made earlier
+moran_result_fullnative <- moran.test(winning_resids_fullnative, listw = listw_20km_fullnative, zero.policy = TRUE)
+print(moran_result_fullnative)
 
-### Save model-ready dataset -----
+### Save and read model-ready datasets -----
 
 #Save df
-write_csv(df_4model, "Data/data_4model.csv")
+write_csv(df_4model_fullnative, "Data/data_4model_fullnative.csv")
 
 #Read saved df with RAC
-df_4model <- read_csv("Data/data_4model.csv")
+df_4model_fullnative <- read_csv("Data/data_4model_fullnative.csv")
 
 ### Assess predictors for correlation -----
 
-## Pearson's r
-cor(df_4model[c(11:14)])
+#Pearson's r
+cor(df_4model_fullnative[c(10:12)], method = "pearson")
 
-## ANOVA
-lm_native_wt <- lm(winter_temp_scaled ~ introduced,
-                   data = df_4model); summary(lm_native_wt)
-
-lm_native_hpd <- lm(pop_den_scaled ~ introduced,
-                   data = df_4model); summary(lm_native_hpd)
-
-lm_native_for <- lm(prop_forest_scaled ~ introduced,
-                    data = df_4model); summary(lm_native_for)
-
-lm_native_dev <- lm(prop_developed_scaled ~ introduced,
-                    data = df_4model); summary(lm_native_dev)
-
-### Perform complete logistic regression -----
+### Perform logistic regression -----
 
 ## Create model
-mod <- glm(melanic_binary ~ pop_den_scaled + winter_temp_scaled + introduced +
-             prop_forest_scaled + prop_developed_scaled + pop_den_scaled:introduced +
-             winter_temp_scaled:introduced + pop_den_scaled:winter_temp_scaled +
-             prop_forest_scaled:pop_den_scaled + winter_temp_scaled:prop_forest_scaled +
-             RAC_20km,
-               family = binomial(link = "logit"),
-               data = df_4model,
-               na.action = "na.fail")
+mod_fullnative <- glm(melanic_binary ~ pop_den_scaled + winter_temp_scaled + prop_forest_scaled + 
+                    pop_den_scaled:winter_temp_scaled + pop_den_scaled:prop_forest_scaled + RAC_20km,
+                  family = binomial(link = "logit"),
+                  data = df_4model_fullnative,
+                  na.action = "na.fail")
 
 ## Evaluate model
-summary(mod)
-confint(mod)
-r2(mod)
-visreg(mod, scale = "response")
-check_collinearity(mod)
-cor(df_4model[11:14], method = "pearson")
+summary(mod_fullnative)
+confint(mod_fullnative)
+r2(mod_fullnative)
+visreg(mod_fullnative, scale = "response")
+check_collinearity(mod_fullnative)
 
-### Identify most parsimonious sub-model for prediction (to be used in projecting_melanism.R) -----
+########## Native training dataset (out-of-sample subset removed) -----
+### Identify subset to remove -----
 
-mod_dredged <- dredge(mod, rank = "BIC")
-View(mod_dredged)
+## Set the seed for reproducibility
+set.seed(12345)
 
+## Slice a random subset
+df_native_slice <- df_4model_fullnative %>%
+  #Make the random subset equal in length to the introduced sample
+  slice_sample(n = length(df_full$id[df_full$introduced == "Y"]))
+
+### Prepare training set -----
+
+df_4model_trainnative <- df_4model_fullnative %>%
+  anti_join(df_native_slice, by = "id")
+
+### Save and read model-ready datasets -----
+
+#Save df
+write_csv(df_4model_trainnative, "Data/data_4model_trainnative.csv")
+
+#Read saved df with RAC
+df_4model_trainnative <- read_csv("Data/data_4model_trainnative.csv")
+
+### Assess predictors for correlation -----
+
+#Pearson's r
+cor(df_4model_trainnative[c(10:12)], method = "pearson")
+
+### Perform logistic regression -----
+
+## Create model
+mod_trainnative <- glm(melanic_binary ~ pop_den_scaled + winter_temp_scaled + prop_forest_scaled + 
+                    pop_den_scaled:winter_temp_scaled + pop_den_scaled:prop_forest_scaled + RAC_20km,
+                  family = binomial(link = "logit"),
+                  data = df_4model_trainnative,
+                  na.action = "na.fail")
+
+## Evaluate model
+summary(mod_trainnative)
+confint(mod_trainnative)
+r2(mod_trainnative)
+visreg(mod_trainnative, scale = "response")
+check_collinearity(mod_trainnative)
+
+########## Native out-of-sample subset -----
+### Prepare dataset -----
+
+## Create subset df
+df_4model_testnative <- df_native_slice %>%
+  mutate(
+    pop_den_scaled = (weighted_pop_density - mean(df_4model_fullnative$weighted_pop_density))/sd(df_4model_fullnative$weighted_pop_density),
+    winter_temp_scaled = (avg_winter_low_temp - mean(df_4model_fullnative$avg_winter_low_temp))/sd(df_4model_fullnative$avg_winter_low_temp),
+    prop_forest_scaled = (prop_forest - mean(df_4model_fullnative$prop_forest))/sd(df_4model_fullnative$prop_forest),
+    RAC_20km = mean(df_4model_testnative$RAC_20km))
+
+### Save and read model-ready datasets -----
+
+#Save df
+write_csv(df_4model_testnative, "Data/data_4model_testnative.csv")
+
+#Read saved df with RAC
+df_4model_testnative <- read_csv("Data/data_4model_testnative.csv")
+
+### Assess predictors for correlation -----
+
+#Pearson's r
+cor(df_4model_testnative[c(10:12)], method = "pearson")
+
+### Predict native test morphs with native model -----
+
+## Predict probabilities of melanism in the introduced dataset using native coefficients
+df_4model_testnative$pred_prob <- predict(
+  mod_trainnative, 
+  newdata = df_4model_testnative, 
+  type = "response"
+)
+
+## Discrimination (AUC / ROC Curve)
+roc_obj_testnative <- roc(df_4model_testnative$melanic_binary, df_4model_testnative$pred_prob)
+auc(roc_obj_testnative)
+plot(roc_obj_testnative) #ROC Curve: Native Model Predicting Introduced Range
+
+## Mean Predicted Probability vs. Actual Prevalence
+mean_actual_testnative <- mean(df_4model_testnative$melanic_binary, na.rm = TRUE)
+mean_predicted_testnative <- mean(df_4model_testnative$pred_prob, na.rm = TRUE)
+
+cat("Actual Prevalence:", mean_actual_testnative, "\n")
+cat("Mean Predicted Prevalence:", mean_predicted_testnative, "\n")
+
+### Logistic recalibration model -----
+
+## Convert predicted probabilities back to log-odds scale
+df_4model_testnative$logit_pred <- logit(df_4model_testnative$pred_prob) 
+# Note: logit(p) is log(p / (1 - p))
+
+# Fit calibration model with logit predictions as an offset
+calib_model_testnative <- glm(
+  melanic_binary ~ logit_pred, 
+  family = binomial, 
+  data = df_4model_testnative
+)
+
+# Inspect the intercept to determine whether the baseline melanism is different between the native and introduced ranges
+summary(calib_model_testnative)
+
+########## Introduced subset -----
+### Prepare dataset -----
+
+## Prepare west coast introduced-only dataset
+df_4model_introduced <- df_full %>%
+  filter(introduced == "Y") %>%
+  mutate(
+    pop_den_scaled = (weighted_pop_density - mean(df_4model_fullnative$weighted_pop_density))/sd(df_4model_fullnative$weighted_pop_density),
+    winter_temp_scaled = (avg_winter_low_temp - mean(df_4model_fullnative$avg_winter_low_temp))/sd(df_4model_fullnative$avg_winter_low_temp),
+    prop_forest_scaled = (prop_forest - mean(df_4model_fullnative$prop_forest))/sd(df_4model_fullnative$prop_forest),
+    RAC_20km = mean(df_4model_testnative$RAC_20km))
+
+### Save and read model-ready datasets -----
+
+#Save df
+write_csv(df_4model_introduced, "Data/data_4model_introduced.csv")
+
+#Read saved df with RAC
+df_4model_introduced <- read_csv("Data/data_4model_introduced.csv")
+
+### Assess predictors for correlation -----
+
+#Pearson's r
+cor(df_4model_introduced[c(10:12)], method = "pearson")
+
+### Predict introduced morphs with native model -----
+
+## Predict probabilities of melanism in the introduced dataset using native coefficients
+df_4model_introduced$pred_prob <- predict(
+  mod_trainnative, 
+  newdata = df_4model_introduced, 
+  type = "response"
+)
+
+## Discrimination (AUC / ROC Curve)
+roc_obj <- roc(df_4model_introduced$melanic_binary, df_4model_introduced$pred_prob)
+auc(roc_obj)
+plot(roc_obj) #ROC Curve: Native Model Predicting Introduced Range
+
+## Mean Predicted Probability vs. Actual Prevalence
+mean_actual <- mean(df_4model_introduced$melanic_binary, na.rm = TRUE)
+mean_predicted <- mean(df_4model_introduced$pred_prob, na.rm = TRUE)
+
+cat("Actual Introduced Prevalence:", mean_actual, "\n")
+cat("Mean Predicted Prevalence:", mean_predicted, "\n")
+
+### Introduced logistic calibration model -----
+
+## Convert predicted probabilities back to log-odds scale
+df_4model_introduced$logit_pred <- logit(df_4model_introduced$pred_prob) 
+# Note: logit(p) is log(p / (1 - p))
+
+# Fit calibration model with logit predictions as an offset
+calib_model <- glm(
+  melanic_binary ~ logit_pred, 
+  family = binomial, 
+  data = df_4model_introduced
+)
+
+# Inspect the intercept to determine whether the baseline melanism is different between the native and introduced ranges
+summary(calib_model)
+visreg(calib_model, scale = "response")
+
+########## Visualizations -----
 ### Plot raw data -----
 
 ## Human pop den
-df_4model %>%
+df_full %>%
   mutate(col_class_binary = ifelse(col_class == "gray", 0,
                                    ifelse(col_class == "melanic", 1,
                                           NA))) %>%
   filter(!is.na(col_class_binary)) %>%
-  ggplot(aes(x = population_density, y = col_class_binary, col = introduced)) +
+  ggplot(aes(x = weighted_pop_density, y = col_class_binary, col = introduced)) +
   geom_point() +
   geom_smooth(method = glm) +
   labs(x = "Population Density", y = "Probability of Melanism") +
   theme_bw()
 
 ## Winter temperature
-df_4model %>%
+df_full %>%
   mutate(col_class_binary = ifelse(col_class == "gray", 0,
                                    ifelse(col_class == "melanic", 1,
                                           NA))) %>%
@@ -232,20 +384,8 @@ df_4model %>%
   labs(x = "Average Winter Temperature (C)", y = "Probability of Melanism") +
   theme_bw()
 
-## Developed land
-df_4model %>%
-  mutate(col_class_binary = ifelse(col_class == "gray", 0,
-                                   ifelse(col_class == "melanic", 1,
-                                          NA))) %>%
-  filter(!is.na(col_class_binary)) %>%
-  ggplot(aes(x = prop_developed, y = col_class_binary, col = introduced)) +
-  geom_point() +
-  geom_smooth(method = "glm") +
-  labs(x = "Developed Land Cover", y = "Probability of Melanism") +
-  theme_bw()
-
 ## Forest cover
-df_4model %>%
+df_full %>%
   mutate(col_class_binary = ifelse(col_class == "gray", 0,
                                    ifelse(col_class == "melanic", 1,
                                           NA))) %>%
@@ -258,95 +398,130 @@ df_4model %>%
 
 ### Plot confidence intervals -----
 
-## Plot confidence intervals
-{
-  # List of variables in each model
-  variables <- c("Intercept", "Population Density", "Winter Temperature",
-                 "Non-Native Range", "Forest Cover", "Developed Land Cover", "Residual Autocovariate",
-                 "Population Density x Non-Native Range", "Winter Temperature x Non-Native Range",
-                 "Population Density x Winter Temperature", "Population Density x Developed Land",
-                 "Population Density x Forest Cover", "Winter Temperature x Forest Cover")
-  
-  # List of coefficients
-  coefficients <- c(-2.08, 0.35, -0.90, 0.96, 0.05, 0.03, 2.35, -0.17, 0.41, 0.07, 0.02, 0.25, -0.11)
-  
-  # Desired plotting order
-  var_levels <- c("Population Density x Developed Land",
-                  "Winter Temperature x Forest Cover",
-                  "Population Density x Winter Temperature",
-                  "Population Density x Non-Native Range",
-                  "Population Density x Forest Cover",
-                  "Winter Temperature x Non-Native Range",
-                  "Developed Land Cover",
-                  "Forest Cover",
-                  "Population Density",
-                  "Winter Temperature",
-                  "Non-Native Range",
-                  "Residual Autocovariate",
-                  "Intercept")
-  
-  # Build tidy CI table and plot
-  p_conf_ints <- bind_rows(
-    as_tibble(confint(mod)) %>%
-      cbind(Variable = variables,
-            Coefficient = coefficients) %>%
-      pivot_longer(`2.5 %`:`97.5 %`,
-                   names_to = "Level",
-                   values_to = "CL")) %>%
-    mutate(
-      Variable = factor(Variable, levels = var_levels),
-      y   = as.numeric(Variable)) %>%
-    group_by(Variable, y) %>%
-    summarise(
-      Lower = min(CL),
-      Upper = max(CL),
-      Coefficient = unique(Coefficient),
-      .groups = "drop"
-    ) %>%
-    ggplot(aes(y = y)) +
-    geom_segment(aes(x = Lower, xend = Upper, yend = y),
-                 linewidth = 2, lineend = "square") +
-    geom_point(aes(x = Coefficient),
-               size = 4) +
-    geom_vline(xintercept = 0, linetype = "dashed") +
-    geom_hline(yintercept = c(6.5, 11.5)) +
-    geom_text(
-      data = tibble(
-        x = c(-2.2, -2.2, -2.2),
-        y = c(6.3, 11.3, 13.5),
-        label = c("Interactions",
-                  "Main Effects",
-                  "Intercept and RAC")
-      ),
-      aes(x = x, y = y, label = label),
-      inherit.aes = FALSE,
-      size = 5,
-      hjust = 0
-    ) +
-    scale_y_continuous(
-      breaks = unique(as.numeric(factor(var_levels, levels = var_levels))),
-      labels = var_levels
-    ) +
-    scale_x_continuous(breaks = c(-2, -1, 0, 1, 2),
-                       limits = c(-2.2, 2.5)) +
-    labs(x = "95% Confidence Intervals", y = "") +
-    theme_classic() +
-    theme(
-      legend.position = "right",
-      axis.text = element_text(size = 18),
-      axis.title = element_text(size = 18),
-      legend.text = element_text(size = 18),
-      legend.title = element_blank()); p_conf_ints
+## Function to tidy and label models
+tidy_model <- function(model, label) {
+  tidy(model, conf.int = TRUE) %>%
+    #filter(effect == "fixed") %>%
+    mutate(model_type = label)
 }
+
+## Create df with confidence intervals
+df_plot_data <- tidy_model(mod_fullnative, "Native") %>%
+  # Remove intercepts
+  filter(!term %in% c("(Intercept)", "RAC_10km", "RAC_20km")) %>%
+  # Rename components for cleaner facet labels
+  mutate(term = fct_recode(term,
+                             `Population density` = "pop_den_scaled",
+                             `Winter temperature` = "winter_temp_scaled",
+                             `Forest cover` = "prop_forest_scaled",
+                             `Population density x\nWinter temperature` = "pop_den_scaled:winter_temp_scaled",
+                             `Population density x\nForest cover` = "pop_den_scaled:prop_forest_scaled"),
+           term = fct_rev(fct_relevel(term,
+                              "Winter temperature",
+                              "Population density",
+                              "Forest cover",
+                              "Population density x\nForest cover",
+                              "Population density x\nWinter temperature")))
+
+
+#Create plot
+CI_plot <- ggplot(df_plot_data, aes(x = estimate, y = term)) +
+  # Add a vertical line at 0 for reference
+  geom_vline(xintercept = 0, linetype = "dashed", alpha = 0.5) +
+  # The "dodging" happens here to prevent overlap
+  geom_pointrange(aes(xmin = conf.low, xmax = conf.high),
+                  position = position_dodge(width = 0.6),
+                  size = 1) +
+  labs(x = "Coefficient Estimate (with 95% CI)",
+       y = NULL) +
+  # Prevent overlap
+  geom_pointrange(aes(xmin = conf.low, xmax = conf.high),
+                  position = position_dodge(width = 0.6),
+                  size = 1) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(size = 22),
+        axis.text.y = element_text(size = 22),
+        axis.title.x = element_text(size = 22),
+        legend.text = element_text(size = 22),
+        legend.title = element_text(size = 22)) +
+  theme(panel.grid.minor = element_blank(),
+        strip.text = element_text(face = "bold", size = 22),
+        panel.border = element_rect(color = "black", fill = NA, linewidth = 1)); CI_plot
+
+ggsave("Figures/Fig2.tiff", bg = "white")
+
+### Visreg plots -----
+
+## Human population density
+visreg(mod, xvar = "pop_den_scaled", by = "introduced", scale = "response", gg = TRUE,
+       xlab = "Human population density", ylab = "Probability of melanism") + 
+  facet_grid(. ~ introduced, labeller = as_labeller(c("N" = "Native", "Y" = "Non-native"))) +
+  theme_bw() +
+  ylim(c(0,0.3))
+
+### Plot predicted vs. real colour morphs -----
+
+# Common theme block matching your 22pt font requirement
+custom_theme <- theme_bw() +
+  theme(
+    axis.text.x = element_text(size = 22),
+    axis.text.y = element_text(size = 22),
+    axis.title.x = element_text(size = 22),
+    axis.title.y = element_text(size = 22),
+    legend.text = element_text(size = 22),
+    legend.title = element_text(size = 22),
+    plot.tag = element_text(size = 26, face = "bold") # Panel tags A and B
+  )
+
+# Panel A: Introduced Range
+p_intro <- df_4model_introduced %>%
+  mutate(col_class = case_when(
+    col_class == "gray" ~ "Grey",
+    col_class == "melanic" ~ "Melanistic (Black)"
+  )) %>%
+  ggplot(aes(x = pred_prob, fill = col_class)) +
+  geom_histogram() +
+  scale_fill_manual(values = c("Grey" = "grey60", "Melanistic (Black)" = "black")) +
+  labs(x = "Predicted Probability of Melanism",
+       y = "Frequency",
+       fill = "Actual Colour Class") +
+  custom_theme +
+  theme(plot.title = element_text(size = 22, face = "bold", hjust = 0.5))
+
+# Panel B: Native Range
+p_native <- df_4model_testnative %>%
+  mutate(col_class = case_when(
+    col_class == "gray" ~ "Grey",
+    col_class == "melanic" ~ "Melanistic (Black)"
+  )) %>%
+  ggplot(aes(x = pred_prob, fill = col_class)) +
+  geom_histogram() +
+  scale_fill_manual(values = c("Grey" = "grey60", "Melanistic (Black)" = "black")) +
+  labs(x = "Predicted Probability of Melanism",
+       y = "Frequency",
+       fill = "Actual Colour Class") +
+  custom_theme +
+  theme(plot.title = element_text(size = 22, face = "bold", hjust = 0.5))
+
+# Combine side-by-side with shared legend and top-left A/B tags
+combined_plot <- (p_intro + p_native) +
+  plot_layout(guides = "collect") +
+  plot_annotation(tag_levels = 'A') &
+  theme(legend.position = "bottom"); combined_plot
+
+ggsave("Figures/Fig4.tiff")
 
 ### Map reported sightings -----
 
-# Create the base map
-leaflet(df_4model) %>%
+## Load range map
+range <- read_sf("Data/EGS_nativerange.shp")
+
+## Create the base map
+leaflet(df_full) %>%
   addTiles() %>%
   # Add MELANIC squirrels as one group
   addCircles(
-    data = subset(df_4model, col_class == "melanic"),
+    data = subset(df_full, col_class == "melanic"),
     ~longitude, ~latitude,
     color = "black",
     group = "Melanic",
@@ -355,7 +530,7 @@ leaflet(df_4model) %>%
   ) %>%
   # Add GREY squirrels as another group
   addCircles(
-    data = subset(df_4model, col_class == "gray"),
+    data = subset(df_full, col_class == "gray"),
     ~longitude, ~latitude,
     color = "grey",
     group = "Grey",
@@ -364,7 +539,7 @@ leaflet(df_4model) %>%
   ) %>%
   # Add OTHER squirrels as another group
   addCircles(
-    data = subset(df_4model, col_class == "other"),
+    data = subset(df_full, col_class == "other"),
     ~longitude, ~latitude,
     color = "green",
     group = "Other",
@@ -375,4 +550,11 @@ leaflet(df_4model) %>%
   addLayersControl(
     overlayGroups = c("Melanic", "Grey", "Other"),
     options = layersControlOptions(collapsed = FALSE)
+  ) %>%
+  # Add shape for native range
+  addPolygons(
+    data = range,
+    fill = FALSE,
+    color = "black",
+    weight = 1 #set border thickness
   )
