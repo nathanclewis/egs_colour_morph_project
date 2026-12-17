@@ -47,6 +47,7 @@
   library(broom.mixed) #for extracting model estimates and confidence intervals from mixed models
   library(AICcmodavg) #for model selection
   library(pROC) #for ROC curve
+  library(rnaturalearth) #for map base layer
   
   #Set seed for reproducibility
   set.seed(123)
@@ -516,45 +517,53 @@ ggsave("Figures/Fig4.tiff")
 ## Load range map
 range <- read_sf("Data/EGS_nativerange.shp")
 
-## Create the base map
+## Fetch public domain North America country & state boundaries
+countries <- ne_countries(continent = "North America", scale = "medium", returnclass = "sf")
+states <- ne_states(country = c("United States of America", "Canada", "Mexico"), returnclass = "sf")
+
 leaflet(df_full) %>%
-  addTiles() %>%
-  # Add MELANIC squirrels as one group
-  addCircles(
-    data = subset(df_full, col_class == "melanic"),
-    ~longitude, ~latitude,
-    color = "black",
-    group = "Melanic",
-    popup = "Melanic Squirrel",
-    fillOpacity = 0.5, radius = 10, stroke = FALSE
+  # Set initial view centered on North America
+  setView(lng = -98, lat = 42, zoom = 3) %>%
+  # Base country landmass (e.g., from rnaturalearth)
+  addPolygons(
+    data = countries,
+    fillColor = "#f7f7f7",
+    fillOpacity = 1,
+    color = "#999999",
+    weight = 0.8
   ) %>%
-  # Add GREY squirrels as another group
-  addCircles(
-    data = subset(df_full, col_class == "gray"),
-    ~longitude, ~latitude,
-    color = "grey",
-    group = "Grey",
-    popup = "Grey Squirrel",
-    fillOpacity = 0.5, radius = 10, stroke = FALSE
-  ) %>%
-  # Add OTHER squirrels as another group
-  addCircles(
-    data = subset(df_full, col_class == "other"),
-    ~longitude, ~latitude,
-    color = "green",
-    group = "Other",
-    popup = "Other Squirrel",
-    fillOpacity = 0.5, radius = 10, stroke = FALSE
-  ) %>%
-  # Add a controller to turn layers on and off
-  addLayersControl(
-    overlayGroups = c("Melanic", "Grey", "Other"),
-    options = layersControlOptions(collapsed = FALSE)
-  ) %>%
-  # Add shape for native range
+  # Native range boundary
   addPolygons(
     data = range,
     fill = FALSE,
-    color = "black",
-    weight = 1 #set border thickness
+    color = "#111111",
+    weight = 1.5,
+    dashArray = "4, 4" # Optional dashed line to distinguish from country borders
+  ) %>%
+  # Grey squirrels (plotted first so melanic/other sit visibly on top)
+  addCircleMarkers(
+    data = subset(df_full, col_class == "gray"),
+    lng = ~longitude, lat = ~latitude,
+    color = "#7f7f7f",
+    group = "Grey",
+    popup = "Grey Squirrel",
+    fillOpacity = 0.5, radius = 3, stroke = FALSE
+  ) %>%
+  # Melanic squirrels
+  addCircleMarkers(
+    data = subset(df_full, col_class == "melanic"),
+    lng = ~longitude, lat = ~latitude,
+    color = "#000000",
+    group = "Melanic",
+    popup = "Melanic Squirrel",
+    fillOpacity = 0.5, radius = 3, stroke = FALSE
+  ) %>%
+  # Static-friendly legend for figures
+  addLegend(
+    position = "bottomright",
+    colors = c("#000000", "#7f7f7f"),
+    labels = c("Melanic", "Grey"),
+    title = "Morph",
+    opacity = 1
   )
+
