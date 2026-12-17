@@ -200,7 +200,7 @@ df_colour <- df_2019_completed %>%
 ### Upload land cover data -----
 
 ## Read land cover data
-rast_lc <- rast("NA_NALCMS_landcover_2020v2_30m.tif") #Access here: https://www.cec.org/north-american-environmental-atlas/land-cover-30m-2020/
+rast_lc <- rast("C:/Users/Benson-Amram Lab/Downloads/land_cover_2020v2_30m_tif/land_cover_2020v2_30m_tif/NA_NALCMS_landcover_2020v2_30m/data/NA_NALCMS_landcover_2020v2_30m.tif")
 
 ## Convert the original data frame points to an sf spatial object (WGS84)
 sf_squirrels <- st_as_sf(df_colour, coords = c("longitude", "latitude"), crs = 4326)
@@ -230,8 +230,7 @@ for (i in 1:num_buffers) {
   # Isolate exactly ONE buffer polygon
   single_sf <- sf_buffers_lc_crs[i, ]
   
-  # Generate a rapid internal grid of points inside this 1km buffer.
-  # Spacing them 30 meters apart perfectly mimics the raster grid layout
+  # Generate a rapid internal grid of points inside this 1km buffer
   internal_points <- st_sample(single_sf, size = 3500, type = "regular")
   
   if (length(internal_points) == 0) next
@@ -242,30 +241,44 @@ for (i in 1:num_buffers) {
   # Convert X/Y coordinates directly into Raster Cell Numbers
   cell_numbers <- cellFromXY(rast_lc, coords)
   
-  # Pull the raw values directly from the hard drive stream by cell index
-  raw_values <- rast_lc[cell_numbers][[1]]
+  # Pull the class labels from the raster by cell index
+  raw_values <- as.character(rast_lc[cell_numbers][[1]])
   
-  # Filter missing data out
-  raw_values <- raw_values[!is.na(raw_values)]
+  # Filter missing or blank values out
+  raw_values <- raw_values[!is.na(raw_values) & raw_values != ""]
   if (length(raw_values) == 0) next
   
-  # Count the frequencies of land cover codes
+  # Count the frequencies of land cover classes
   val_counts <- table(raw_values)
-  single_props <- as.data.frame(val_counts)
-  names(single_props) <- c("lc_code", "cell_count")
+  single_props <- as.data.frame(val_counts, stringsAsFactors = FALSE)
+  names(single_props) <- c("lc_label", "cell_count")
   
   # Categorize and aggregate
   single_props <- single_props %>%
     mutate(
-      lc_code = as.numeric(as.character(lc_code)),
       category = case_when(
-        lc_code %in% 1:6 ~ "forest",
-        lc_code %in% c(7, 8, 11) ~ "shrubland",
-        lc_code %in% c(9, 10, 12) ~ "grassland",
-        lc_code %in% c(16, 19) ~ "barren",
-        lc_code == 14 ~ "wetland",
-        lc_code == 15 ~ "cropland",
-        lc_code == 17 ~ "developed",
+        lc_label %in% c(
+          "Temperate or Subpolar Needleaf Forest",
+          "Subpolar Taiga Needleleaf Forest",
+          "Tropical or Subtropical Broadleaf Evergreen Forest",
+          "Tropical or Subtropical Broadleaf Deciduous Forest",
+          "Temperate or Subpolar Broadleaf Deciduous Forest",
+          "Mixed Forest"
+        ) ~ "forest",
+        lc_label %in% c(
+          "Tropical or Subtropical Shrubland",
+          "Temperate or Subpolar Shrubland",
+          "Subpolar or Polar Shrubland-Lichen-Moss"
+        ) ~ "shrubland",
+        lc_label %in% c(
+          "Tropical or Subtropical Grassland",
+          "Temperate or Subpolar Grassland",
+          "Subpolar or Polar Grassland-Lichen-Moss"
+        ) ~ "grassland",
+        lc_label == "Barren Land" ~ "barren",
+        lc_label == "Wetland" ~ "wetland",
+        lc_label == "Cropland" ~ "cropland",
+        lc_label == "Urban and Built-up" ~ "developed",
         TRUE ~ "other"
       )
     ) %>%
@@ -428,14 +441,14 @@ confusionMatrix(rf_model_cv)
 ### Predict colour morphs -----
 
 ## Keep only rgb columns
-df_rgb <- df_colour_landcover_popden_temp_range %>%
+df_rgb <- df_full_no_NA %>%
   dplyr::select(red, green, blue)
 
 ## Predict all values
 predicted_col_morphs <- predict(rf_model_cv, newdata = df_rgb)
 
 ## Add predictions back into the original data
-df_col_class <- df_colour_landcover_popden_temp_range %>%
+df_col_class <- df_full %>%
   mutate(
     col_class = as.character(predicted_col_morphs)) %>%
   filter(col_class %in% c('melanic', 'gray'))
