@@ -556,7 +556,7 @@ leaflet(df_full) %>%
     color = "#000000",
     group = "Melanic",
     popup = "Melanic Squirrel",
-    fillOpacity = 0.5, radius = 3, stroke = FALSE
+    fillOpacity = 1, radius = 3, stroke = FALSE
   ) %>%
   # Static-friendly legend for figures
   addLegend(
